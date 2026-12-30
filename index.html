@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>הסיכום שלנו ל-2026</title>
+  <meta name="description" content="סיכום שנה זוגי אינטראקטיבי בסגנון Spotify Wrapped — טופ 5 דייטים, טיולים, בדיחות פנימיות, פסקול ותכניות ל-2027." />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <main class="app-shell">
+    <header class="top-toolbar" id="top-toolbar">
+      <div class="brand-chip">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span id="brand-label">הסיכום שלנו ל-2026</span>
+      </div>
+      <div class="toolbar-actions">
+        <button type="button" class="tool-btn" id="btn-audio" aria-label="הפעלת או כיבוי מוזיקת רקע">
+          <span id="audio-icon">♪</span> <span id="audio-text">סאונד כבוי</span>
+        </button>
+        <button type="button" class="tool-btn" id="btn-autoplay" aria-label="הפעלת מעבר אוטומטי">
+          ▶ אוטומטי
+        </button>
+        <button type="button" class="tool-btn primary" id="btn-customize">
+          ✎ עריכה
+        </button>
+      </div>
+    </header>
+
+    <section class="stage-wrapper" aria-label="סיכום 2026 שלנו">
+      <!-- ב-RTL: החץ מימין מחזיר אחורה, והחץ משמאל מתקדם קדימה -->
+      <button type="button" class="nav-arrow" id="btn-prev" aria-label="שקופית קודמת">
+        &#8594;
+      </button>
+
+      <div class="story-stage" id="story-stage">
+        <div class="story-chrome">
+          <div class="progress-bars" id="progress-bars" role="tablist" aria-label="התקדמות השקופיות"></div>
+          <div class="chrome-meta">
+            <span id="slide-counter">01 / 12</span>
+            <div class="chrome-controls">
+              <button type="button" class="chrome-icon-btn" id="btn-toc" title="קפיצה לשקופית" aria-label="תפריט שקופיות">☰</button>
+            </div>
+          </div>
+        </div>
+
+        <nav class="toc-popover" id="toc-popover" aria-label="תפריט שקופיות"></nav>
+        <div class="slides-container" id="slides-container"></div>
+        <canvas class="fx-canvas" id="fx-canvas"></canvas>
+      </div>
+
+      <button type="button" class="nav-arrow" id="btn-next" aria-label="שקופית הבאה">
+        &#8592;
+      </button>
+    </section>
+  </main>
+
+  <!-- מגירת עריכה חיה -->
+  <div class="editor-backdrop" id="editor-backdrop" aria-hidden="true">
+    <aside class="editor-drawer" role="dialog" aria-label="עריכת הסיכום שלנו">
+      <div class="editor-header">
+        <h2>עריכת הסיכום שלנו</h2>
+        <button type="button" class="tool-btn" id="btn-close-editor">סיום ✕</button>
+      </div>
+      <div class="editor-tabs" id="editor-tabs"></div>
+      <div class="editor-body" id="editor-body"></div>
+      <div class="editor-footer">
+        <button type="button" class="tool-btn primary" id="btn-export-html">🎁 הורדת קובץ מתנה HTML</button>
+        <button type="button" class="tool-btn" id="btn-export-data">⬇ ייצוא data.js</button>
+        <button type="button" class="tool-btn" id="btn-reset-data">↺ איפוס לדוגמה</button>
+      </div>
+    </aside>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="./data.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
