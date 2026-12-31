@@ -51,6 +51,7 @@
     slideElapsed: 0,
     lastTickTime: null,
     isHolding: false,
+    manualPaused: false,
     lightboxOpen: false,
     surpriseOpen: false,
     editorOpen: false,
@@ -1268,6 +1269,7 @@
   function isAutoplayPaused() {
     return (
       state.isHolding ||
+      state.manualPaused ||
       state.tocOpen ||
       state.editorOpen ||
       state.lightboxOpen ||
@@ -1275,6 +1277,21 @@
       document.hidden ||
       isQuizWaitingForAnswer()
     );
+  }
+
+  function toggleManualPause(force) {
+    state.manualPaused = typeof force === "boolean" ? force : !state.manualPaused;
+    const btn = document.getElementById("btn-pause");
+    const stage = document.getElementById("story-stage");
+    if (btn) {
+      btn.textContent = state.manualPaused ? "▶" : "❚❚";
+      btn.setAttribute("aria-pressed", state.manualPaused ? "true" : "false");
+      btn.setAttribute("aria-label", state.manualPaused ? "המשך" : "השהייה");
+      btn.classList.toggle("is-paused", state.manualPaused);
+    }
+    if (stage) {
+      stage.classList.toggle("is-paused", state.manualPaused);
+    }
   }
 
   function extendCurrentSlide() {
@@ -1989,6 +2006,14 @@
         renderAll();
         renderEditor();
         showToast("הנתונים אופסו לדוגמה!");
+      });
+    }
+
+    const pauseBtn = document.getElementById("btn-pause");
+    if (pauseBtn) {
+      pauseBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleManualPause();
       });
     }
 

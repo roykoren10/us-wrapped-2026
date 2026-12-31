@@ -278,7 +278,8 @@ button {
   transition: opacity 0.16s ease, transform 0.16s ease;
 }
 
-.story-stage.is-holding .pause-pill {
+.story-stage.is-holding .pause-pill,
+.story-stage.is-paused .pause-pill {
   opacity: 1;
   transform: scale(1);
 }
@@ -293,8 +294,13 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
-  transition: background 0.16s ease, transform 0.16s ease;
+  font-size: 11px;
+  transition: background 0.16s ease, transform 0.16s ease, color 0.16s ease;
+}
+
+.chrome-icon-btn.is-paused {
+  background: #ffffff;
+  color: #111111;
 }
 
 .chrome-icon-btn:hover {
