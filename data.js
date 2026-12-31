@@ -9,7 +9,7 @@ window.WRAPPED_DATA = {
     "partnerB": "יובלי",
     "tagline": "שנה של שנה ביחד, צחוקים, טיולים, כרבולים (עם חלבי) והרבה אהבה.",
     "coverSubtitle": "השנה שלנו ביחד",
-    "coverPhoto": "./assets/cover.jpg",
+    "coverPhoto": "./assets/cover.jpg?v=10",
     "giftMode": false
   },
   "stats": {
