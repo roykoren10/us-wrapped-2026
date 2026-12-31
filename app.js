@@ -224,7 +224,7 @@
 
   async function prefetchFavoritePreviews() {
     const tracks = (state.data.soundtrack && state.data.soundtrack.tracks) || [];
-    const results = new Array(tracks.length).fill(null);
+    state.trackPreviews = new Array(tracks.length).fill(null);
     await Promise.all(
       tracks.map(async (tr, idx) => {
         const query = `${tr.title || ""} ${tr.artist || ""}`.trim();
@@ -240,7 +240,14 @@
             const json = await res.json();
             const hit = (json.results || []).find((r) => r && r.previewUrl);
             if (hit && hit.previewUrl) {
-              results[idx] = { url: hit.previewUrl, title: tr.title, artist: tr.artist };
+              state.trackPreviews[idx] = { url: hit.previewUrl, title: tr.title, artist: tr.artist };
+              // Immediately attempt autoplay as soon as Track 1 resolves!
+              if (idx === getTrackSlotForSlide(state.currentSlide)) {
+                if (!state.musicStarted) tryAutoStartMusic();
+                else if (state.usingJazz && !state.musicPausedByExternal && !state.failedSlots[idx]) {
+                  syncMusicForSlide(state.currentSlide, true);
+                }
+              }
               return;
             }
           } catch (_) {
@@ -249,14 +256,73 @@
         }
       })
     );
-    state.trackPreviews = results;
     state.previewsLoaded = true;
-    if (state.musicStarted && !state.musicPausedByExternal) {
+    if (!state.musicStarted) {
+      tryAutoStartMusic();
+    } else if (!state.musicPausedByExternal) {
       const slot = getTrackSlotForSlide(state.currentSlide);
       if (state.usingJazz && state.trackPreviews[slot] && !state.failedSlots[slot]) {
         syncMusicForSlide(state.currentSlide, true);
       }
     }
+  }
+
+  function tryAutoStartMusic() {
+    if (state.musicStarted || state.musicPausedByExternal || document.hidden) return;
+    const slot = getTrackSlotForSlide(state.currentSlide);
+    const preview = slot >= 0 ? state.trackPreviews[slot] : null;
+    if (preview && !state.failedSlots[slot]) {
+      const audio = getOrCreateAudio();
+      audio.loop = true;
+      audio.src = preview.url;
+      audio.volume = 0.01;
+      const p = audio.play();
+      if (p && typeof p.then === "function") {
+        p.then(() => {
+          state.musicStarted = true;
+          state.audioAwaitingGesture = false;
+          state.activeTrackSlot = slot;
+          stopSmoothJazz();
+          fadeAudioVolume(audio, 0.38, 700);
+        }).catch((err) => {
+          if (err && err.name === "NotAllowedError") {
+            // Browser requires a first user tap to unlock audio
+            state.audioAwaitingGesture = true;
+            state.musicStarted = false;
+            state.activeTrackSlot = -1;
+          } else {
+            state.failedSlots[slot] = true;
+          }
+        });
+      }
+    } else if (state.previewsLoaded) {
+      // Try Web Audio jazz; if AudioContext starts suspended, browser requires user gesture
+      startSmoothJazz();
+      if (state.audioCtx && state.audioCtx.state === "running") {
+        state.musicStarted = true;
+        state.audioAwaitingGesture = false;
+        state.activeTrackSlot = slot;
+      } else {
+        stopSmoothJazz();
+        state.audioAwaitingGesture = true;
+        state.musicStarted = false;
+      }
+    }
+  }
+
+  function getOrCreateAudio() {
+    if (!state.htmlAudio) {
+      const audio = new Audio();
+      audio.preload = "auto";
+      audio.playsInline = true;
+      audio.loop = true; // Loop the slide pair's song until entering the next 2-slide pair
+      audio.addEventListener("error", () => {
+        if (state.activeTrackSlot >= 0) state.failedSlots[state.activeTrackSlot] = true;
+        if (state.musicStarted) startSmoothJazz();
+      });
+      state.htmlAudio = audio;
+    }
+    return state.htmlAudio;
   }
 
   function ensureMusicStarted() {
@@ -272,6 +338,7 @@
       return;
     }
     state.musicStarted = true;
+    state.audioAwaitingGesture = false;
     state.musicPausedByExternal = false;
     syncMusicForSlide(state.currentSlide, true);
   }
@@ -297,19 +364,7 @@
       return;
     }
 
-    if (!state.htmlAudio) {
-      const audio = new Audio();
-      audio.preload = "auto";
-      audio.playsInline = true;
-      audio.loop = true; // Loop the slide pair's song until entering the next 2-slide pair
-      audio.addEventListener("error", () => {
-        if (state.activeTrackSlot >= 0) state.failedSlots[state.activeTrackSlot] = true;
-        startSmoothJazz();
-      });
-      state.htmlAudio = audio;
-    }
-
-    const audio = state.htmlAudio;
+    const audio = getOrCreateAudio();
     state.activeTrackSlot = slot;
     audio.loop = true;
     audio.src = preview.url;
@@ -321,7 +376,16 @@
           stopSmoothJazz();
           fadeAudioVolume(audio, 0.38, 700);
         })
-        .catch(() => startSmoothJazz());
+        .catch((err) => {
+          if (err && err.name === "NotAllowedError") {
+            state.audioAwaitingGesture = true;
+            state.musicStarted = false;
+            state.activeTrackSlot = -1;
+          } else {
+            state.failedSlots[slot] = true;
+            startSmoothJazz();
+          }
+        });
     } else {
       stopSmoothJazz();
       fadeAudioVolume(audio, 0.38, 700);
@@ -1275,6 +1339,7 @@
       state.lightboxOpen ||
       state.surpriseOpen ||
       document.hidden ||
+      (state.currentSlide === 0 && state.audioAwaitingGesture) ||
       isQuizWaitingForAnswer()
     );
   }
@@ -1985,6 +2050,14 @@
 
   /* ---------- Global Event Listeners (RTL-aware + Hold-to-Pause) ---------- */
   function bindEvents() {
+    // Unlock audio immediately on the earliest possible user gesture anywhere on the page
+    const unlockOnce = () => {
+      if (!state.musicStarted) ensureMusicStarted();
+    };
+    window.addEventListener("touchstart", unlockOnce, { capture: true, passive: true });
+    window.addEventListener("pointerdown", unlockOnce, { capture: true, passive: true });
+    window.addEventListener("click", unlockOnce, { capture: true });
+
     const prevBtn = document.getElementById("btn-prev");
     const nextBtn = document.getElementById("btn-next");
     if (prevBtn) prevBtn.addEventListener("click", () => { ensureMusicStarted(); showSlide(state.currentSlide - 1); });
