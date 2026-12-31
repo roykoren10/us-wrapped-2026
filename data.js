@@ -257,6 +257,13 @@ window.WRAPPED_DATA = {
         "memory": "",
         "duration": "",
         "spotifyUrl": "https://open.spotify.com/search/Veridis%20Quo%20Daft%20Punk"
+      },
+      {
+        "title": "NUEVAYoL",
+        "artist": "Bad Bunny",
+        "memory": "",
+        "duration": "",
+        "spotifyUrl": "https://open.spotify.com/search/NUEVAYoL%20Bad%20Bunny"
       }
     ]
   },

@@ -5,7 +5,7 @@
 (function () {
   "use strict";
 
-  const STORAGE_KEY = "us_wrapped_2026_he_v4";
+  const STORAGE_KEY = "us_wrapped_2026_he_v5";
   const SLIDE_NAMES = [
     "פתיחה",
     "2026 במספרים",
@@ -56,12 +56,13 @@
     editorOpen: false,
     editorTab: "basics",
     tocOpen: false,
-    // Background Music (Favorite Songs previews + Smooth Jazz fallback)
+    // Background Music: 1 assigned song per 2 slides + Smooth Jazz fallback
     musicStarted: false,
     musicPausedByExternal: false,
-    favoritePreviews: [],
+    trackPreviews: [],
     previewsLoaded: false,
-    previewIdx: 0,
+    activeTrackSlot: -1,
+    failedSlots: {},
     htmlAudio: null,
     audioFadeRaf: null,
     usingJazz: false,
@@ -213,17 +214,23 @@
     }
   }
 
-  /* ---------- Background Music: Favorite Songs Previews + Smooth Jazz Fallback ---------- */
+  /* ---------- Background Music: 1 Song per 2 Slides + Smooth Jazz Fallback ---------- */
+  function getTrackSlotForSlide(slideIdx) {
+    const tracks = (state.data.soundtrack && state.data.soundtrack.tracks) || [];
+    if (!tracks.length) return -1;
+    return Math.floor(slideIdx / 2) % tracks.length;
+  }
+
   async function prefetchFavoritePreviews() {
     const tracks = (state.data.soundtrack && state.data.soundtrack.tracks) || [];
-    const results = [];
+    const results = new Array(tracks.length).fill(null);
     await Promise.all(
       tracks.map(async (tr, idx) => {
         const query = `${tr.title || ""} ${tr.artist || ""}`.trim();
         if (!query) return;
         const urls = [
-          `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=music&entity=song&country=IL&limit=3`,
-          `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=music&entity=song&limit=3`
+          `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=music&entity=song&country=IL&limit=5`,
+          `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=music&entity=song&limit=5`
         ];
         for (const u of urls) {
           try {
@@ -241,10 +248,13 @@
         }
       })
     );
-    state.favoritePreviews = results.filter(Boolean);
+    state.trackPreviews = results;
     state.previewsLoaded = true;
-    if (state.musicStarted && state.usingJazz && state.favoritePreviews.length > 0 && !state.musicPausedByExternal) {
-      startFavoritePlaylist();
+    if (state.musicStarted && !state.musicPausedByExternal) {
+      const slot = getTrackSlotForSlide(state.currentSlide);
+      if (state.usingJazz && state.trackPreviews[slot] && !state.failedSlots[slot]) {
+        syncMusicForSlide(state.currentSlide, true);
+      }
     }
   }
 
@@ -252,71 +262,68 @@
     if (state.musicStarted) {
       if (state.musicPausedByExternal) {
         resumeBackgroundMusic();
-      } else if (state.usingJazz && state.favoritePreviews.length > 0 && !state.favoritesFailed) {
-        startFavoritePlaylist();
+      } else {
+        const slot = getTrackSlotForSlide(state.currentSlide);
+        if (state.usingJazz && state.trackPreviews[slot] && !state.failedSlots[slot]) {
+          syncMusicForSlide(state.currentSlide, true);
+        }
       }
       return;
     }
     state.musicStarted = true;
     state.musicPausedByExternal = false;
-
-    if (state.favoritePreviews.length > 0) {
-      startFavoritePlaylist();
-    } else {
-      startSmoothJazz();
-    }
+    syncMusicForSlide(state.currentSlide, true);
   }
 
-  function startFavoritePlaylist() {
-    if (!state.favoritePreviews.length) {
+  function syncMusicForSlide(slideIdx, force = false) {
+    if (!state.musicStarted || state.musicPausedByExternal) return;
+    const slot = getTrackSlotForSlide(slideIdx);
+    if (slot < 0) {
       startSmoothJazz();
       return;
     }
+
+    // Do not interrupt or restart when staying within the same 2-slide song pair
+    if (!force && slot === state.activeTrackSlot) {
+      return;
+    }
+
+    const preview = state.trackPreviews[slot];
+    if (!preview || state.failedSlots[slot]) {
+      state.activeTrackSlot = slot;
+      if (state.htmlAudio && !state.htmlAudio.paused) state.htmlAudio.pause();
+      startSmoothJazz();
+      return;
+    }
+
     if (!state.htmlAudio) {
       const audio = new Audio();
       audio.preload = "auto";
       audio.playsInline = true;
-      audio.addEventListener("ended", () => {
-        state.previewIdx = (state.previewIdx + 1) % state.favoritePreviews.length;
-        playCurrentPreview();
-      });
+      audio.loop = true; // Loop the slide pair's song until entering the next 2-slide pair
       audio.addEventListener("error", () => {
-        if (state.favoritePreviews.length > 1) {
-          state.favoritePreviews.splice(state.previewIdx, 1);
-          state.previewIdx = state.previewIdx % Math.max(1, state.favoritePreviews.length);
-          if (state.favoritePreviews.length > 0) {
-            playCurrentPreview();
-            return;
-          }
-        }
-        state.favoritesFailed = true;
+        if (state.activeTrackSlot >= 0) state.failedSlots[state.activeTrackSlot] = true;
         startSmoothJazz();
       });
       state.htmlAudio = audio;
     }
-    playCurrentPreview();
-  }
 
-  function playCurrentPreview() {
     const audio = state.htmlAudio;
-    const item = state.favoritePreviews[state.previewIdx];
-    if (!audio || !item) {
-      startSmoothJazz();
-      return;
-    }
-    audio.src = item.url;
+    state.activeTrackSlot = slot;
+    audio.loop = true;
+    audio.src = preview.url;
     audio.volume = 0.01;
     const playPromise = audio.play();
     if (playPromise && typeof playPromise.then === "function") {
       playPromise
         .then(() => {
           stopSmoothJazz();
-          fadeAudioVolume(audio, 0.38, 900);
+          fadeAudioVolume(audio, 0.38, 700);
         })
         .catch(() => startSmoothJazz());
     } else {
       stopSmoothJazz();
-      fadeAudioVolume(audio, 0.38, 900);
+      fadeAudioVolume(audio, 0.38, 700);
     }
   }
 
@@ -1225,6 +1232,7 @@
 
     if (next === 1) animateCountUps();
     if (next === total - 1 && !opts.skipConfetti) burstConfetti(55);
+    syncMusicForSlide(next);
   }
 
   function animateCountUps() {
