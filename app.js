@@ -5,7 +5,7 @@
 (function () {
   "use strict";
 
-  const STORAGE_KEY = "us_wrapped_2026_he_v2";
+  const STORAGE_KEY = "us_wrapped_2026_he_v3";
   const SLIDE_NAMES = [
     "פתיחה",
     "2026 במספרים",
@@ -773,12 +773,58 @@
         const idx = Number(btn.dataset.bucketIdx);
         const target = state.data.bucketList2027.items[idx];
         if (!target) return;
+        if (target.surprise) {
+          target.locked = true;
+          burstConfetti(70);
+          saveData();
+          renderBucketList();
+          openSurpriseModal(target.surprise);
+          return;
+        }
         target.locked = !target.locked;
         if (target.locked) burstConfetti(20);
         saveData();
         renderBucketList();
       });
     });
+  }
+
+  function openSurpriseModal(s) {
+    const bd = document.getElementById("surprise-backdrop");
+    const card = document.getElementById("surprise-card");
+    if (!bd || !card) return;
+    toggleAutoplay(false);
+    const stepsHtml = (s.howTo || []).map((step) => `<li>${esc(step)}</li>`).join("");
+    card.innerHTML = `
+      <button type="button" class="surprise-close-x" id="surprise-close-x" aria-label="סגירה">✕</button>
+      <span class="surprise-badge">${esc(s.badge || "🎁 הפתעה!")}</span>
+      <div class="surprise-header-names">${esc(s.forWho || "")}${s.fromWho ? ` · ${esc(s.fromWho)}` : ""}</div>
+      <h3 class="surprise-title">${esc(s.title || "")}</h3>
+      ${s.dedication ? `<div class="surprise-dedication">${esc(s.dedication)}</div>` : ""}
+      <div class="surprise-grid">
+        ${s.tickets ? `<div class="surprise-cell"><div class="surprise-cell-k">כרטיסים</div><div class="surprise-cell-v">${esc(s.tickets)}</div></div>` : ""}
+        ${s.location ? `<div class="surprise-cell"><div class="surprise-cell-k">מיקום</div><div class="surprise-cell-v">${esc(s.location)}</div></div>` : ""}
+        ${s.schedule ? `<div class="surprise-cell"><div class="surprise-cell-k">מועד</div><div class="surprise-cell-v">${esc(s.schedule)}</div></div>` : ""}
+        ${s.validity ? `<div class="surprise-cell"><div class="surprise-cell-k">תוקף</div><div class="surprise-cell-v">${esc(s.validity)}</div></div>` : ""}
+      </div>
+      ${s.contact ? `<div class="surprise-contact">לתיאום המועד: ${esc(s.contact)}</div>` : ""}
+      ${stepsHtml ? `<div class="surprise-howto"><div class="surprise-howto-title">איך מממשים?</div><ol>${stepsHtml}</ol></div>` : ""}
+      ${s.footerNote ? `<div class="surprise-footnote">${esc(s.footerNote)}</div>` : ""}
+      <button type="button" class="surprise-cta" id="surprise-cta">${esc(s.cta || "יששש! סגור")}</button>
+    `;
+    const closeX = document.getElementById("surprise-close-x");
+    const cta = document.getElementById("surprise-cta");
+    if (closeX) closeX.addEventListener("click", closeSurpriseModal);
+    if (cta) cta.addEventListener("click", closeSurpriseModal);
+    bd.classList.add("open");
+    bd.setAttribute("aria-hidden", "false");
+  }
+
+  function closeSurpriseModal() {
+    const bd = document.getElementById("surprise-backdrop");
+    if (!bd) return;
+    bd.classList.remove("open");
+    bd.setAttribute("aria-hidden", "true");
   }
 
   function wireSlideSpecificButtons() {
@@ -1650,14 +1696,24 @@
     // RTL keyboard arrows: ArrowLeft = Next, ArrowRight = Previous
     const lb = document.getElementById("lightbox");
     const lbClose = document.getElementById("lightbox-close");
+    const surpriseBd = document.getElementById("surprise-backdrop");
     if (lb) {
       lb.addEventListener("click", (e) => {
         if (e.target === lb || e.target === lbClose) closeLightbox();
       });
     }
     if (lbClose) lbClose.addEventListener("click", closeLightbox);
+    if (surpriseBd) {
+      surpriseBd.addEventListener("click", (e) => {
+        if (e.target === surpriseBd) closeSurpriseModal();
+      });
+    }
 
     window.addEventListener("keydown", (e) => {
+      if (surpriseBd && surpriseBd.classList.contains("open")) {
+        if (e.key === "Escape") closeSurpriseModal();
+        return;
+      }
       if (lb && lb.classList.contains("open")) {
         if (e.key === "Escape") closeLightbox();
         return;
