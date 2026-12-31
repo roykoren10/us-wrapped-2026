@@ -5,7 +5,7 @@
 (function () {
   "use strict";
 
-  const STORAGE_KEY = "us_wrapped_2026_he_v1";
+  const STORAGE_KEY = "us_wrapped_2026_he_v2";
   const SLIDE_NAMES = [
     "פתיחה",
     "2026 במספרים",
@@ -255,7 +255,7 @@
         <div class="slide-content">
           <div class="cover-stack">
             <div class="eyebrow reveal d1">${esc(d.meta.coverSubtitle)}</div>
-            ${d.meta.coverPhoto ? `<div class="cover-photo-frame reveal d2"><img src="${esc(d.meta.coverPhoto)}" alt="${esc(names)}" /></div>` : ""}
+            ${d.meta.coverPhoto ? `<div class="cover-photo-frame zoomable-photo reveal d2" data-interactive="true" data-lightbox-src="${esc(d.meta.coverPhoto)}" data-lightbox-caption="${esc(names)}"><img src="${esc(d.meta.coverPhoto)}" alt="${esc(names)}" /></div>` : ""}
             <div class="cover-year reveal d2">${esc(d.meta.year)}</div>
             <h1 class="cover-names reveal d3">${esc(names)}</h1>
             <p class="subcopy reveal d4">${esc(d.meta.tagline)}</p>
@@ -338,7 +338,7 @@
                   <span class="trip-tag">${esc(t.tag)}</span>
                 </div>
                 <div class="trip-row-body">
-                  ${t.photo ? `<img class="trip-photo" src="${esc(t.photo)}" alt="${esc(t.destination)}" />` : ""}
+                  ${t.photo ? `<img class="trip-photo zoomable-photo" data-interactive="true" data-lightbox-src="${esc(t.photo)}" data-lightbox-caption="${esc(t.destination)} · ${esc(t.when)}" src="${esc(t.photo)}" alt="${esc(t.destination)}" />` : ""}
                   <div>
                     <div class="trip-dest">${esc(t.destination)}</div>
                     <div class="trip-when">${esc(t.when)}</div>
@@ -421,8 +421,8 @@
                 <span class="track-num">${i + 1}</span>
                 <div class="track-info">
                   <div class="track-title">${esc(tr.title)}</div>
-                  <div class="track-artist">${esc(tr.artist)} · ${esc(tr.duration || "3:30")}</div>
-                  <div class="track-memory">${esc(tr.memory)}</div>
+                  <div class="track-artist">${esc(tr.artist)}${tr.duration ? ` · ${esc(tr.duration)}` : ""}</div>
+                  ${tr.memory ? `<div class="track-memory">${esc(tr.memory)}</div>` : ""}
                 </div>
                 <span class="track-link-pill">Spotify ↖</span>
               </a>`
@@ -692,7 +692,10 @@
             </div>
             <span class="date-chevron">▾</span>
           </div>
-          <div class="date-note">${esc(item.note)}</div>
+          <div class="date-note">
+            <div>${esc(item.note)}</div>
+            ${item.photo ? `<img class="date-photo-full zoomable-photo" data-lightbox-src="${esc(item.photo)}" data-lightbox-caption="${esc(item.title)} · ${esc(item.date)}" src="${esc(item.photo)}" alt="${esc(item.title)}" />` : ""}
+          </div>
         </button>`;
       })
       .join("");
@@ -700,6 +703,11 @@
     list.querySelectorAll(".date-row").forEach((btn) => {
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
+        const photoEl = e.target.closest("[data-lightbox-src]");
+        if (photoEl) {
+          openLightbox(photoEl.dataset.lightboxSrc, photoEl.dataset.lightboxCaption);
+          return;
+        }
         const idx = Number(btn.dataset.dateIdx);
         state.expandedDateIdx = state.expandedDateIdx === idx ? -1 : idx;
         renderDatesList();
@@ -810,6 +818,33 @@
         openEditor();
       });
     }
+
+    document.querySelectorAll("#slides-container [data-lightbox-src]").forEach((el) => {
+      if (el.closest("#dates-list")) return;
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openLightbox(el.dataset.lightboxSrc, el.dataset.lightboxCaption);
+      });
+    });
+  }
+
+  function openLightbox(src, caption) {
+    const lb = document.getElementById("lightbox");
+    const img = document.getElementById("lightbox-img");
+    const cap = document.getElementById("lightbox-caption");
+    if (!lb || !img) return;
+    img.src = src;
+    img.alt = caption || "";
+    if (cap) cap.textContent = caption || "";
+    lb.classList.add("open");
+    lb.setAttribute("aria-hidden", "false");
+  }
+
+  function closeLightbox() {
+    const lb = document.getElementById("lightbox");
+    if (!lb) return;
+    lb.classList.remove("open");
+    lb.setAttribute("aria-hidden", "true");
   }
 
   /* ---------- Slide Navigation & Count-up ---------- */
@@ -1613,7 +1648,20 @@
     }, { passive: true });
 
     // RTL keyboard arrows: ArrowLeft = Next, ArrowRight = Previous
+    const lb = document.getElementById("lightbox");
+    const lbClose = document.getElementById("lightbox-close");
+    if (lb) {
+      lb.addEventListener("click", (e) => {
+        if (e.target === lb || e.target === lbClose) closeLightbox();
+      });
+    }
+    if (lbClose) lbClose.addEventListener("click", closeLightbox);
+
     window.addEventListener("keydown", (e) => {
+      if (lb && lb.classList.contains("open")) {
+        if (e.key === "Escape") closeLightbox();
+        return;
+      }
       if (state.editorOpen) {
         if (e.key === "Escape") closeEditor();
         return;
