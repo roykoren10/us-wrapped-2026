@@ -5,7 +5,7 @@
 (function () {
   "use strict";
 
-  const STORAGE_KEY = "us_wrapped_2026_he_v3";
+  const STORAGE_KEY = "us_wrapped_2026_he_v4";
   const SLIDE_NAMES = [
     "פתיחה",
     "2026 במספרים",
@@ -21,7 +21,24 @@
     "פוסטר סיכום"
   ];
 
+  // Duration (ms) each slide stays before auto-advancing
+  const SLIDE_DURATIONS = [
+    7500,  // Cover
+    8500,  // Stats
+    12000, // Quiz (pauses while current question is unanswered)
+    10000, // Top 5 Dates
+    10000, // Trips
+    9500,  // Food
+    9500,  // Inside Jokes
+    9500,  // Soundtrack
+    10000, // Awards
+    9000,  // Archetype
+    11000, // 2027 Bucket List
+    10000  // Summary Poster (stays at 100%)
+  ];
+
   const DEFAULT_DATA = JSON.parse(JSON.stringify(window.WRAPPED_DATA || {}));
+  const EDIT_MODE = new URLSearchParams(window.location.search).get("edit") === "1";
 
   const state = {
     data: loadData(),
@@ -30,31 +47,48 @@
     quizAnswers: {},
     expandedDateIdx: 0,
     revealedAwards: {},
-    autoplay: false,
-    autoplayTimer: null,
-    audioOn: false,
-    audioCtx: null,
-    audioInterval: null,
+    // Autoplay & Hold-to-Pause
+    slideElapsed: 0,
+    lastTickTime: null,
+    isHolding: false,
+    lightboxOpen: false,
+    surpriseOpen: false,
     editorOpen: false,
     editorTab: "basics",
-    tocOpen: false
+    tocOpen: false,
+    // Background Music (Favorite Songs previews + Smooth Jazz fallback)
+    musicStarted: false,
+    musicPausedByExternal: false,
+    favoritePreviews: [],
+    previewsLoaded: false,
+    previewIdx: 0,
+    htmlAudio: null,
+    audioFadeRaf: null,
+    usingJazz: false,
+    audioCtx: null,
+    jazzMaster: null,
+    jazzTimer: null,
+    jazzStep: 0
   };
 
   /* ---------- Persistence ---------- */
   function loadData() {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("gift") === "1" || (DEFAULT_DATA.meta && DEFAULT_DATA.meta.giftMode)) {
+    if (!EDIT_MODE) {
       const cloned = JSON.parse(JSON.stringify(DEFAULT_DATA));
-      cloned.meta.giftMode = true;
+      if (cloned.meta) cloned.meta.giftMode = true;
       return cloned;
     }
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
-        return deepMerge(JSON.parse(JSON.stringify(DEFAULT_DATA)), JSON.parse(saved));
+        const merged = deepMerge(JSON.parse(JSON.stringify(DEFAULT_DATA)), JSON.parse(saved));
+        if (merged.meta) merged.meta.giftMode = false;
+        return merged;
       }
     } catch (_) {}
-    return JSON.parse(JSON.stringify(DEFAULT_DATA));
+    const cloned = JSON.parse(JSON.stringify(DEFAULT_DATA));
+    if (cloned.meta) cloned.meta.giftMode = false;
+    return cloned;
   }
 
   function saveData() {
@@ -179,64 +213,314 @@
     }
   }
 
-  /* ---------- Gentle Offline Web Audio Synth ---------- */
-  function toggleAudio() {
-    state.audioOn = !state.audioOn;
-    const btn = document.getElementById("btn-audio");
-    const text = document.getElementById("audio-text");
-    if (btn) btn.classList.toggle("active", state.audioOn);
-    if (text) text.textContent = state.audioOn ? "סאונד פועל" : "סאונד כבוי";
-
-    if (state.audioOn) startAmbientChords();
-    else stopAmbientChords();
-  }
-
-  function startAmbientChords() {
-    try {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) return;
-      if (!state.audioCtx) state.audioCtx = new AudioCtx();
-      if (state.audioCtx.state === "suspended") state.audioCtx.resume();
-
-      const chords = [
-        [261.63, 329.63, 392.0, 493.88],
-        [220.0, 261.63, 329.63, 392.0],
-        [174.61, 220.0, 261.63, 329.63],
-        [196.0, 246.94, 293.66, 392.0]
-      ];
-      let step = 0;
-
-      const playChord = () => {
-        if (!state.audioOn || !state.audioCtx) return;
-        const now = state.audioCtx.currentTime;
-        const notes = chords[step % chords.length];
-        step++;
-        notes.forEach((freq, idx) => {
-          const osc = state.audioCtx.createOscillator();
-          const gain = state.audioCtx.createGain();
-          osc.type = "triangle";
-          osc.frequency.value = freq;
-          gain.gain.setValueAtTime(0.0001, now);
-          gain.gain.exponentialRampToValueAtTime(0.025, now + 0.12 + idx * 0.04);
-          gain.gain.exponentialRampToValueAtTime(0.0001, now + 2.3);
-          osc.connect(gain);
-          gain.connect(state.audioCtx.destination);
-          osc.start(now + idx * 0.04);
-          osc.stop(now + 2.4);
-        });
-      };
-
-      playChord();
-      clearInterval(state.audioInterval);
-      state.audioInterval = setInterval(playChord, 2400);
-    } catch (_) {
-      showToast("סאונד לא זמין בדפדפן הזה.");
+  /* ---------- Background Music: Favorite Songs Previews + Smooth Jazz Fallback ---------- */
+  async function prefetchFavoritePreviews() {
+    const tracks = (state.data.soundtrack && state.data.soundtrack.tracks) || [];
+    const results = [];
+    await Promise.all(
+      tracks.map(async (tr, idx) => {
+        const query = `${tr.title || ""} ${tr.artist || ""}`.trim();
+        if (!query) return;
+        const urls = [
+          `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=music&entity=song&country=IL&limit=3`,
+          `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=music&entity=song&limit=3`
+        ];
+        for (const u of urls) {
+          try {
+            const res = await fetch(u);
+            if (!res.ok) continue;
+            const json = await res.json();
+            const hit = (json.results || []).find((r) => r && r.previewUrl);
+            if (hit && hit.previewUrl) {
+              results[idx] = { url: hit.previewUrl, title: tr.title, artist: tr.artist };
+              return;
+            }
+          } catch (_) {
+            // Network/CORS unavailable — will gracefully fall back to smooth jazz
+          }
+        }
+      })
+    );
+    state.favoritePreviews = results.filter(Boolean);
+    state.previewsLoaded = true;
+    if (state.musicStarted && state.usingJazz && state.favoritePreviews.length > 0 && !state.musicPausedByExternal) {
+      startFavoritePlaylist();
     }
   }
 
-  function stopAmbientChords() {
-    clearInterval(state.audioInterval);
-    state.audioInterval = null;
+  function ensureMusicStarted() {
+    if (state.musicStarted) {
+      if (state.musicPausedByExternal) {
+        resumeBackgroundMusic();
+      } else if (state.usingJazz && state.favoritePreviews.length > 0 && !state.favoritesFailed) {
+        startFavoritePlaylist();
+      }
+      return;
+    }
+    state.musicStarted = true;
+    state.musicPausedByExternal = false;
+
+    if (state.favoritePreviews.length > 0) {
+      startFavoritePlaylist();
+    } else {
+      startSmoothJazz();
+    }
+  }
+
+  function startFavoritePlaylist() {
+    if (!state.favoritePreviews.length) {
+      startSmoothJazz();
+      return;
+    }
+    if (!state.htmlAudio) {
+      const audio = new Audio();
+      audio.preload = "auto";
+      audio.playsInline = true;
+      audio.addEventListener("ended", () => {
+        state.previewIdx = (state.previewIdx + 1) % state.favoritePreviews.length;
+        playCurrentPreview();
+      });
+      audio.addEventListener("error", () => {
+        if (state.favoritePreviews.length > 1) {
+          state.favoritePreviews.splice(state.previewIdx, 1);
+          state.previewIdx = state.previewIdx % Math.max(1, state.favoritePreviews.length);
+          if (state.favoritePreviews.length > 0) {
+            playCurrentPreview();
+            return;
+          }
+        }
+        state.favoritesFailed = true;
+        startSmoothJazz();
+      });
+      state.htmlAudio = audio;
+    }
+    playCurrentPreview();
+  }
+
+  function playCurrentPreview() {
+    const audio = state.htmlAudio;
+    const item = state.favoritePreviews[state.previewIdx];
+    if (!audio || !item) {
+      startSmoothJazz();
+      return;
+    }
+    audio.src = item.url;
+    audio.volume = 0.01;
+    const playPromise = audio.play();
+    if (playPromise && typeof playPromise.then === "function") {
+      playPromise
+        .then(() => {
+          stopSmoothJazz();
+          fadeAudioVolume(audio, 0.38, 900);
+        })
+        .catch(() => startSmoothJazz());
+    } else {
+      stopSmoothJazz();
+      fadeAudioVolume(audio, 0.38, 900);
+    }
+  }
+
+  function fadeAudioVolume(audio, targetVol, durationMs) {
+    cancelAnimationFrame(state.audioFadeRaf);
+    const startVol = audio.volume;
+    const startTime = performance.now();
+    function step(now) {
+      const t = Math.min(1, (now - startTime) / durationMs);
+      audio.volume = Math.max(0, Math.min(1, startVol + (targetVol - startVol) * t));
+      if (t < 1) state.audioFadeRaf = requestAnimationFrame(step);
+    }
+    state.audioFadeRaf = requestAnimationFrame(step);
+  }
+
+  function pauseBackgroundMusic() {
+    state.musicPausedByExternal = true;
+    if (state.htmlAudio && !state.htmlAudio.paused) {
+      state.htmlAudio.pause();
+    }
+    if (state.audioCtx && state.audioCtx.state === "running") {
+      state.audioCtx.suspend().catch(() => {});
+    }
+  }
+
+  function resumeBackgroundMusic() {
+    if (!state.musicStarted) return;
+    state.musicPausedByExternal = false;
+    if (!state.usingJazz && state.htmlAudio && state.htmlAudio.paused) {
+      state.htmlAudio.play().catch(() => {});
+    } else if (state.usingJazz && state.audioCtx && state.audioCtx.state === "suspended") {
+      state.audioCtx.resume().catch(() => {});
+    }
+  }
+
+  /* Lush Smooth Jazz Quartet (Rhodes 9th chords + Walking Upright Bass + Swung Brush Ride) */
+  function startSmoothJazz() {
+    if (state.usingJazz && state.jazzTimer) return;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!state.audioCtx) {
+        state.audioCtx = new AudioCtx();
+        const master = state.audioCtx.createGain();
+        master.gain.value = 0.001;
+
+        const warmth = state.audioCtx.createBiquadFilter();
+        warmth.type = "lowpass";
+        warmth.frequency.value = 2400;
+        warmth.Q.value = 0.7;
+
+        // Subtle cozy jazz-club room echo
+        const delay = state.audioCtx.createDelay(1.0);
+        delay.delayTime.value = 0.31;
+        const delayFb = state.audioCtx.createGain();
+        delayFb.gain.value = 0.24;
+        const delayTone = state.audioCtx.createBiquadFilter();
+        delayTone.type = "lowpass";
+        delayTone.frequency.value = 1250;
+        const wet = state.audioCtx.createGain();
+        wet.gain.value = 0.26;
+
+        master.connect(warmth);
+        warmth.connect(state.audioCtx.destination);
+        warmth.connect(delay);
+        delay.connect(delayTone);
+        delayTone.connect(delayFb);
+        delayFb.connect(delay);
+        delayTone.connect(wet);
+        wet.connect(state.audioCtx.destination);
+
+        state.jazzMaster = master;
+      }
+      if (state.audioCtx.state === "suspended") state.audioCtx.resume();
+      const now = state.audioCtx.currentTime;
+      state.jazzMaster.gain.cancelScheduledValues(now);
+      state.jazzMaster.gain.setValueAtTime(Math.max(0.001, state.jazzMaster.gain.value), now);
+      state.jazzMaster.gain.linearRampToValueAtTime(0.68, now + 1.2);
+
+      // 8-bar cozy jazz standard progression (ii9 - V13 - Imaj9 - VI7alt)
+      const bars = [
+        { chord: [293.66, 349.23, 440.0, 523.25, 659.25], bass: [73.42, 87.31, 110.0, 103.83], lead: [659.25, null, 587.33, 523.25] },   // Dm9
+        { chord: [246.94, 329.63, 349.23, 440.0, 587.33], bass: [98.0, 123.47, 146.83, 138.59], lead: [null, 587.33, 659.25, null] },    // G13
+        { chord: [261.63, 329.63, 392.0, 493.88, 587.33], bass: [130.81, 110.0, 98.0, 116.54], lead: [783.99, null, 659.25, 587.33] },   // Cmaj9
+        { chord: [220.0, 277.18, 392.0, 466.16, 523.25], bass: [110.0, 138.59, 164.81, 155.56], lead: [523.25, null, 493.88, null] },    // A7alt
+        { chord: [293.66, 349.23, 440.0, 523.25, 659.25], bass: [73.42, 110.0, 130.81, 123.47], lead: [null, 659.25, 783.99, 659.25] },  // Dm9
+        { chord: [246.94, 311.13, 349.23, 415.3, 523.25], bass: [98.0, 110.0, 123.47, 138.59], lead: [587.33, null, 523.25, null] },     // G7b9
+        { chord: [261.63, 329.63, 392.0, 493.88, 659.25], bass: [130.81, 164.81, 196.0, 185.0], lead: [659.25, null, null, 587.33] },    // Cmaj9
+        { chord: [261.63, 329.63, 440.0, 493.88, 587.33], bass: [110.0, 98.0, 87.31, 82.41], lead: [523.25, null, 440.0, null] }         // Am9
+      ];
+
+      // Pre-create soft noise buffer for jazz brush ride
+      const noiseBuf = state.audioCtx.createBuffer(1, state.audioCtx.sampleRate * 0.14, state.audioCtx.sampleRate);
+      const data = noiseBuf.getChannelData(0);
+      for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (data.length * 0.35));
+
+      const beatSec = 0.66; // ~91 BPM relaxed cocktail jazz
+      const playRhodesNote = (freq, startTime, dur, peak) => {
+        const ctx = state.audioCtx;
+        const osc1 = ctx.createOscillator();
+        const osc2 = ctx.createOscillator();
+        const tine = ctx.createOscillator();
+        const g = ctx.createGain();
+        const g2 = ctx.createGain();
+        const gt = ctx.createGain();
+        osc1.type = "sine";
+        osc2.type = "sine";
+        tine.type = "triangle";
+        osc1.frequency.value = freq;
+        osc2.frequency.value = freq * 2;
+        tine.frequency.value = freq * 3;
+        g2.gain.value = 0.12;
+        gt.gain.setValueAtTime(0.05, startTime);
+        gt.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.09);
+
+        g.gain.setValueAtTime(0.0001, startTime);
+        g.gain.linearRampToValueAtTime(peak, startTime + 0.025);
+        g.gain.exponentialRampToValueAtTime(0.0001, startTime + dur);
+
+        osc1.connect(g);
+        osc2.connect(g2); g2.connect(g);
+        tine.connect(gt); gt.connect(g);
+        g.connect(state.jazzMaster);
+
+        osc1.start(startTime); osc2.start(startTime); tine.start(startTime);
+        osc1.stop(startTime + dur + 0.05);
+        osc2.stop(startTime + dur + 0.05);
+        tine.stop(startTime + 0.12);
+      };
+
+      const playBassNote = (freq, startTime) => {
+        const ctx = state.audioCtx;
+        const osc = ctx.createOscillator();
+        const lp = ctx.createBiquadFilter();
+        const g = ctx.createGain();
+        osc.type = "triangle";
+        osc.frequency.value = freq;
+        lp.type = "lowpass";
+        lp.frequency.value = 260;
+        g.gain.setValueAtTime(0.0001, startTime);
+        g.gain.linearRampToValueAtTime(0.16, startTime + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, startTime + beatSec * 0.92);
+        osc.connect(lp); lp.connect(g); g.connect(state.jazzMaster);
+        osc.start(startTime);
+        osc.stop(startTime + beatSec);
+      };
+
+      const playBrush = (startTime, vol) => {
+        const ctx = state.audioCtx;
+        const src = ctx.createBufferSource();
+        src.buffer = noiseBuf;
+        const bp = ctx.createBiquadFilter();
+        bp.type = "bandpass";
+        bp.frequency.value = 4600;
+        bp.Q.value = 1.4;
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(vol, startTime);
+        g.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.12);
+        src.connect(bp); bp.connect(g); g.connect(state.jazzMaster);
+        src.start(startTime);
+      };
+
+      const playBar = () => {
+        if (!state.usingJazz || !state.audioCtx || state.musicPausedByExternal) return;
+        const t0 = state.audioCtx.currentTime + 0.04;
+        const bar = bars[state.jazzStep % bars.length];
+        state.jazzStep++;
+
+        // Warm rolled Rhodes chord on beat 1 and soft comp on beat 2.66 (swung)
+        bar.chord.forEach((f, idx) => {
+          playRhodesNote(f, t0 + idx * 0.028, beatSec * 2.5, 0.036);
+          playRhodesNote(f, t0 + beatSec * 2.62 + idx * 0.02, beatSec * 1.4, 0.022);
+        });
+
+        // Walking upright double bass on beats 1, 2, 3, 4
+        bar.bass.forEach((bf, bIdx) => {
+          playBassNote(bf, t0 + bIdx * beatSec);
+        });
+
+        // Gentle swung jazz ride pattern
+        playBrush(t0, 0.018);
+        playBrush(t0 + beatSec * 1.0, 0.014);
+        playBrush(t0 + beatSec * 1.62, 0.011);
+        playBrush(t0 + beatSec * 2.0, 0.017);
+        playBrush(t0 + beatSec * 3.0, 0.014);
+        playBrush(t0 + beatSec * 3.62, 0.011);
+
+        // Occasional delicate top Rhodes melody note
+        bar.lead.forEach((lf, lIdx) => {
+          if (lf) playRhodesNote(lf, t0 + lIdx * beatSec + (lIdx % 2 ? 0.12 : 0), beatSec * 1.15, 0.028);
+        });
+      };
+
+      state.usingJazz = true;
+      playBar();
+      clearInterval(state.jazzTimer);
+      state.jazzTimer = setInterval(playBar, beatSec * 4 * 1000);
+    } catch (_) {}
+  }
+
+  function stopSmoothJazz() {
+    state.usingJazz = false;
+    clearInterval(state.jazzTimer);
+    state.jazzTimer = null;
   }
 
   /* ---------- Slide Rendering ---------- */
@@ -793,7 +1077,7 @@
     const bd = document.getElementById("surprise-backdrop");
     const card = document.getElementById("surprise-card");
     if (!bd || !card) return;
-    toggleAutoplay(false);
+    state.surpriseOpen = true;
     const stepsHtml = (s.howTo || []).map((step) => `<li>${esc(step)}</li>`).join("");
     card.innerHTML = `
       <button type="button" class="surprise-close-x" id="surprise-close-x" aria-label="סגירה">✕</button>
@@ -823,8 +1107,10 @@
   function closeSurpriseModal() {
     const bd = document.getElementById("surprise-backdrop");
     if (!bd) return;
+    state.surpriseOpen = false;
     bd.classList.remove("open");
     bd.setAttribute("aria-hidden", "true");
+    extendCurrentSlide();
   }
 
   function wireSlideSpecificButtons() {
@@ -832,6 +1118,7 @@
     if (startBtn) {
       startBtn.addEventListener("click", (e) => {
         e.stopPropagation();
+        ensureMusicStarted();
         showSlide(1);
       });
     }
@@ -840,6 +1127,7 @@
     if (replayBtn) {
       replayBtn.addEventListener("click", (e) => {
         e.stopPropagation();
+        ensureMusicStarted();
         state.quizIndex = 0;
         state.quizAnswers = {};
         state.revealedAwards = {};
@@ -865,6 +1153,10 @@
       });
     }
 
+    document.querySelectorAll("#slides-container a.track-row").forEach((link) => {
+      link.addEventListener("click", () => pauseBackgroundMusic());
+    });
+
     document.querySelectorAll("#slides-container [data-lightbox-src]").forEach((el) => {
       if (el.closest("#dates-list")) return;
       el.addEventListener("click", (e) => {
@@ -879,6 +1171,7 @@
     const img = document.getElementById("lightbox-img");
     const cap = document.getElementById("lightbox-caption");
     if (!lb || !img) return;
+    state.lightboxOpen = true;
     img.src = src;
     img.alt = caption || "";
     if (cap) cap.textContent = caption || "";
@@ -889,15 +1182,17 @@
   function closeLightbox() {
     const lb = document.getElementById("lightbox");
     if (!lb) return;
+    state.lightboxOpen = false;
     lb.classList.remove("open");
     lb.setAttribute("aria-hidden", "true");
   }
 
-  /* ---------- Slide Navigation & Count-up ---------- */
+  /* ---------- Slide Navigation & Real-Time Progress Bar Autoplay ---------- */
   function showSlide(index, opts = {}) {
     const total = SLIDE_NAMES.length;
     const next = Math.max(0, Math.min(total - 1, index));
     state.currentSlide = next;
+    state.slideElapsed = 0;
 
     document.querySelectorAll(".slide").forEach((el, i) => {
       el.classList.toggle("is-active", i === next);
@@ -907,6 +1202,11 @@
     document.querySelectorAll(".progress-seg").forEach((seg, i) => {
       seg.classList.toggle("done", i < next);
       seg.classList.toggle("active", i === next);
+      const fill = seg.querySelector(".progress-seg-fill");
+      if (fill) {
+        if (i < next) fill.style.width = "100%";
+        else fill.style.width = "0%";
+      }
     });
 
     document.querySelectorAll(".toc-item").forEach((item, i) => {
@@ -925,8 +1225,6 @@
 
     if (next === 1) animateCountUps();
     if (next === total - 1 && !opts.skipConfetti) burstConfetti(55);
-
-    scheduleAutoplay();
   }
 
   function animateCountUps() {
@@ -951,26 +1249,57 @@
     });
   }
 
-  function scheduleAutoplay() {
-    clearTimeout(state.autoplayTimer);
-    if (!state.autoplay) return;
-    if (state.currentSlide >= SLIDE_NAMES.length - 1) {
-      toggleAutoplay(false);
-      return;
-    }
-    state.autoplayTimer = setTimeout(() => {
-      showSlide(state.currentSlide + 1);
-    }, 6800);
+  function isQuizWaitingForAnswer() {
+    if (state.currentSlide !== 2) return false;
+    const qs = (state.data.quiz && state.data.quiz.questions) || [];
+    if (!qs.length) return false;
+    const idx = Math.min(state.quizIndex, qs.length - 1);
+    return state.quizAnswers[idx] === undefined;
   }
 
-  function toggleAutoplay(force) {
-    state.autoplay = typeof force === "boolean" ? force : !state.autoplay;
-    const btn = document.getElementById("btn-autoplay");
-    if (btn) {
-      btn.classList.toggle("active", state.autoplay);
-      btn.textContent = state.autoplay ? "❚❚ אוטומטי" : "▶ אוטומטי";
+  function isAutoplayPaused() {
+    return (
+      state.isHolding ||
+      state.tocOpen ||
+      state.editorOpen ||
+      state.lightboxOpen ||
+      state.surpriseOpen ||
+      document.hidden ||
+      isQuizWaitingForAnswer()
+    );
+  }
+
+  function extendCurrentSlide() {
+    const dur = SLIDE_DURATIONS[state.currentSlide] || 9000;
+    state.slideElapsed = Math.min(state.slideElapsed, dur * 0.2);
+  }
+
+  function tickAutoplayProgress(now) {
+    if (state.lastTickTime == null) state.lastTickTime = now;
+    const dt = Math.min(100, Math.max(0, now - state.lastTickTime));
+    state.lastTickTime = now;
+
+    const total = SLIDE_NAMES.length;
+    const dur = SLIDE_DURATIONS[state.currentSlide] || 9000;
+
+    if (!isAutoplayPaused()) {
+      if (state.currentSlide < total - 1 || state.slideElapsed < dur) {
+        state.slideElapsed += dt;
+      }
+      const pct = Math.min(1, state.slideElapsed / dur);
+      const activeFill = document.querySelector(".progress-seg.active .progress-seg-fill");
+      if (activeFill) activeFill.style.width = `${(pct * 100).toFixed(2)}%`;
+
+      if (state.slideElapsed >= dur && state.currentSlide < total - 1) {
+        showSlide(state.currentSlide + 1);
+      }
     }
-    scheduleAutoplay();
+
+    requestAnimationFrame(tickAutoplayProgress);
+  }
+
+  function toggleAutoplay() {
+    // Kept as safe no-op for editor compatibility; autoplay runs continuously with hold-to-pause
   }
 
   function toggleTOC(force) {
@@ -1629,41 +1958,126 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  /* ---------- Global Event Listeners (RTL-aware) ---------- */
+  /* ---------- Global Event Listeners (RTL-aware + Hold-to-Pause) ---------- */
   function bindEvents() {
-    document.getElementById("btn-prev").addEventListener("click", () => showSlide(state.currentSlide - 1));
-    document.getElementById("btn-next").addEventListener("click", () => showSlide(state.currentSlide + 1));
-    document.getElementById("btn-audio").addEventListener("click", toggleAudio);
-    document.getElementById("btn-autoplay").addEventListener("click", () => toggleAutoplay());
-    document.getElementById("btn-customize").addEventListener("click", openEditor);
-    document.getElementById("btn-close-editor").addEventListener("click", closeEditor);
-    document.getElementById("btn-export-data").addEventListener("click", exportDataJS);
-    document.getElementById("btn-export-html").addEventListener("click", exportGiftHTML);
-    document.getElementById("btn-reset-data").addEventListener("click", () => {
-      state.data = JSON.parse(JSON.stringify(DEFAULT_DATA));
-      localStorage.removeItem(STORAGE_KEY);
-      renderAll();
-      renderEditor();
-      showToast("הנתונים אופסו לדוגמה!");
-    });
+    const prevBtn = document.getElementById("btn-prev");
+    const nextBtn = document.getElementById("btn-next");
+    if (prevBtn) prevBtn.addEventListener("click", () => { ensureMusicStarted(); showSlide(state.currentSlide - 1); });
+    if (nextBtn) nextBtn.addEventListener("click", () => { ensureMusicStarted(); showSlide(state.currentSlide + 1); });
 
-    document.getElementById("btn-toc").addEventListener("click", (e) => {
-      e.stopPropagation();
-      toggleTOC();
-    });
+    const customizeBtn = document.getElementById("btn-customize");
+    if (customizeBtn) customizeBtn.addEventListener("click", (e) => { e.stopPropagation(); openEditor(); });
+    const closeEdBtn = document.getElementById("btn-close-editor");
+    if (closeEdBtn) closeEdBtn.addEventListener("click", closeEditor);
+    const exportDataBtn = document.getElementById("btn-export-data");
+    if (exportDataBtn) exportDataBtn.addEventListener("click", exportDataJS);
+    const exportHtmlBtn = document.getElementById("btn-export-html");
+    if (exportHtmlBtn) exportHtmlBtn.addEventListener("click", exportGiftHTML);
+    const resetBtn = document.getElementById("btn-reset-data");
+    if (resetBtn) {
+      resetBtn.addEventListener("click", () => {
+        state.data = JSON.parse(JSON.stringify(DEFAULT_DATA));
+        localStorage.removeItem(STORAGE_KEY);
+        renderAll();
+        renderEditor();
+        showToast("הנתונים אופסו לדוגמה!");
+      });
+    }
 
-    document.getElementById("editor-backdrop").addEventListener("click", (e) => {
-      if (e.target.id === "editor-backdrop") closeEditor();
-    });
+    const tocBtn = document.getElementById("btn-toc");
+    if (tocBtn) {
+      tocBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        ensureMusicStarted();
+        toggleTOC();
+      });
+    }
 
-    // RTL Story tap & swipe navigation:
-    // Tap right 30% -> previous slide; Tap left 70% -> next slide
-    // Swipe right (dx > 48) -> next slide; Swipe left (dx < -48) -> previous slide
+    const edBackdrop = document.getElementById("editor-backdrop");
+    if (edBackdrop) {
+      edBackdrop.addEventListener("click", (e) => {
+        if (e.target.id === "editor-backdrop") closeEditor();
+      });
+    }
+
+    // Spotify-style Press-and-Hold to Pause + RTL Tap & Swipe Navigation:
+    // Hold screen (>210ms) -> pauses autoplay progress bar without advancing on release
+    // Quick tap: right 30% -> previous slide, left 70% -> next slide
+    // Horizontal swipe: right (dx > 48) -> next slide, left (dx < -48) -> previous slide
     const stage = document.getElementById("story-stage");
-    let touchStartX = 0;
-    let touchStartY = 0;
+    let holdStartX = 0;
+    let holdStartY = 0;
+    let holdStartTime = 0;
+    let holdBadgeTimer = null;
+    let pointerDownActive = false;
+    let suppressClickUntil = 0;
+
+    function startHold(x, y) {
+      pointerDownActive = true;
+      holdStartX = x;
+      holdStartY = y;
+      holdStartTime = performance.now();
+      state.isHolding = true;
+      clearTimeout(holdBadgeTimer);
+      holdBadgeTimer = setTimeout(() => {
+        if (state.isHolding) stage.classList.add("is-holding");
+      }, 150);
+    }
+
+    function endHold(x, y, isCancel) {
+      if (!pointerDownActive) return;
+      pointerDownActive = false;
+      clearTimeout(holdBadgeTimer);
+      state.isHolding = false;
+      stage.classList.remove("is-holding");
+
+      if (isCancel) return;
+      const heldMs = performance.now() - holdStartTime;
+      const dx = x - holdStartX;
+      const dy = y - holdStartY;
+
+      if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        suppressClickUntil = performance.now() + 380;
+        if (dx > 0) showSlide(state.currentSlide + 1);
+        else showSlide(state.currentSlide - 1);
+        return;
+      }
+
+      if (heldMs >= 210) {
+        suppressClickUntil = performance.now() + 380;
+      }
+    }
+
+    stage.addEventListener("pointerdown", (e) => {
+      ensureMusicStarted();
+      if (e.button && e.button !== 0) return;
+      if (e.target.closest(".story-chrome, .toc-popover")) return;
+      startHold(e.clientX, e.clientY);
+    });
+
+    stage.addEventListener("pointermove", (e) => {
+      if (!pointerDownActive) return;
+      const dist = Math.hypot(e.clientX - holdStartX, e.clientY - holdStartY);
+      if (dist > 14) {
+        clearTimeout(holdBadgeTimer);
+        stage.classList.remove("is-holding");
+      }
+    });
+
+    stage.addEventListener("pointerup", (e) => endHold(e.clientX, e.clientY, false));
+    stage.addEventListener("pointercancel", () => endHold(0, 0, true));
+    stage.addEventListener("pointerleave", () => {
+      if (pointerDownActive) endHold(holdStartX, holdStartY, true);
+    });
+
+    // Prevent long-press browser context menu on mobile
+    stage.addEventListener("contextmenu", (e) => {
+      if (!e.target.closest("a")) e.preventDefault();
+    });
 
     stage.addEventListener("click", (e) => {
+      ensureMusicStarted();
+      if (performance.now() < suppressClickUntil) return;
       if (state.tocOpen) {
         toggleTOC(false);
         return;
@@ -1677,23 +2091,13 @@
       else showSlide(state.currentSlide + 1);
     });
 
-    stage.addEventListener("touchstart", (e) => {
-      if (!e.touches.length) return;
-      touchStartX = e.touches[0].clientX;
-      touchStartY = e.touches[0].clientY;
-    }, { passive: true });
+    // Pause background music if user leaves the tab/app, resume when returning
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) pauseBackgroundMusic();
+      else if (state.musicStarted) resumeBackgroundMusic();
+    });
 
-    stage.addEventListener("touchend", (e) => {
-      if (!e.changedTouches.length) return;
-      const dx = e.changedTouches[0].clientX - touchStartX;
-      const dy = e.changedTouches[0].clientY - touchStartY;
-      if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.2) {
-        if (dx > 0) showSlide(state.currentSlide + 1);
-        else showSlide(state.currentSlide - 1);
-      }
-    }, { passive: true });
-
-    // RTL keyboard arrows: ArrowLeft = Next, ArrowRight = Previous
+    // Lightbox & Surprise modal close handlers + RTL keyboard arrows
     const lb = document.getElementById("lightbox");
     const lbClose = document.getElementById("lightbox-close");
     const surpriseBd = document.getElementById("surprise-backdrop");
@@ -1725,9 +2129,11 @@
       if (e.key === "ArrowLeft" || e.key === " ") {
         if (document.activeElement && document.activeElement.tagName === "BUTTON") return;
         e.preventDefault();
+        ensureMusicStarted();
         showSlide(state.currentSlide + 1);
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
+        ensureMusicStarted();
         showSlide(state.currentSlide - 1);
       } else if (e.key === "Escape" && state.tocOpen) {
         toggleTOC(false);
@@ -1736,6 +2142,8 @@
   }
 
   /* ---------- Init ---------- */
+  prefetchFavoritePreviews();
   bindEvents();
   renderAll();
+  requestAnimationFrame(tickAutoplayProgress);
 })();

@@ -9,24 +9,6 @@
 </head>
 <body>
   <main class="app-shell">
-    <header class="top-toolbar" id="top-toolbar">
-      <div class="brand-chip">
-        <span class="brand-dot" aria-hidden="true"></span>
-        <span id="brand-label">הסיכום שלנו ל-2026</span>
-      </div>
-      <div class="toolbar-actions">
-        <button type="button" class="tool-btn" id="btn-audio" aria-label="הפעלת או כיבוי מוזיקת רקע">
-          <span id="audio-icon">♪</span> <span id="audio-text">סאונד כבוי</span>
-        </button>
-        <button type="button" class="tool-btn" id="btn-autoplay" aria-label="הפעלת מעבר אוטומטי">
-          ▶ אוטומטי
-        </button>
-        <button type="button" class="tool-btn primary" id="btn-customize">
-          ✎ עריכה
-        </button>
-      </div>
-    </header>
-
     <section class="stage-wrapper" aria-label="סיכום 2026 שלנו">
       <!-- ב-RTL: החץ מימין מחזיר אחורה, והחץ משמאל מתקדם קדימה -->
       <button type="button" class="nav-arrow" id="btn-prev" aria-label="שקופית קודמת">
@@ -39,6 +21,8 @@
           <div class="chrome-meta">
             <span id="slide-counter">01 / 12</span>
             <div class="chrome-controls">
+              <span class="pause-pill" id="pause-pill" aria-hidden="true">❚❚ מושהה</span>
+              <button type="button" class="chrome-icon-btn edit-only-btn" id="btn-customize" title="עריכה" aria-label="עריכה" style="display:none">✎</button>
               <button type="button" class="chrome-icon-btn" id="btn-toc" title="קפיצה לשקופית" aria-label="תפריט שקופיות">☰</button>
             </div>
           </div>
